@@ -4,13 +4,16 @@ import vm from 'node:vm';
 
 const source = fs.readFileSync(new URL('../content.js', import.meta.url), 'utf8');
 const listeners = new Map();
+const buttonListeners = new Map();
 const writes = [];
 let clipboardText = '';
 const assistant = { getAttribute: name => name === 'data-message-id' ? 'assistant-message' : '' };
 const turn = { querySelectorAll: selector => selector === '[data-message-author-role="assistant"][data-message-id]' ? [assistant] : [] };
 const button = {
   dataset: { testid: 'copy-turn-action-button' },
-  closest: selector => selector === '[data-testid^="conversation-turn-"]' ? turn : null
+  closest: selector => selector === 'button' ? button : selector === '[data-testid^="conversation-turn-"]' ? turn : null,
+  addEventListener(type, listener) { buttonListeners.set(type, listener); },
+  removeEventListener() {}
 };
 const context = {
   window: { addEventListener() {}, removeEventListener() {} },
@@ -20,7 +23,8 @@ const context = {
     addEventListener(type, listener) { listeners.set(type, listener); },
     removeEventListener() {}, getElementById() { return null; },
     createElement() { return { style: {}, setAttribute() {}, remove() {} }; },
-    querySelector(selector) { return /^button\[data-toc-(active|item-index)\]$/.test(selector) ? { dataset: { tocItemIndex: '1' } } : null; }
+    querySelector(selector) { return /^button\[data-toc-(active|item-index)\]$/.test(selector) ? { dataset: { tocItemIndex: '1' } } : null; },
+    querySelectorAll(selector) { return selector === 'button[data-testid="copy-turn-action-button"]' ? [button] : []; }
   },
   navigator: {
     clipboard: {
@@ -33,7 +37,7 @@ const context = {
 };
 
 vm.runInNewContext(source, context);
-listeners.get('click')({ target: { closest: selector => selector === 'button' ? button : null } });
+buttonListeners.get('click')({ currentTarget: button });
 await context.navigator.clipboard.writeText('# Native Markdown\n\nPreserved.');
 await new Promise(resolve => setTimeout(resolve, 0));
 

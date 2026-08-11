@@ -1,7 +1,7 @@
 (() => {
   'use strict';
 
-  const VERSION = '1.2.0';
+  const VERSION = '1.4.0';
   const STATUS_ID = 'chatgpt-yaml-copy-status';
   const TARGET_MARKER = 'data-chatgpt-yaml-copy-target';
   const DEEP_LINK_PREFIX = 'chatgpt-yaml-copy=';
@@ -12,6 +12,8 @@
   let statusTimer = null;
   let stopDeepLinkWatch = null;
   let stopTargetHighlightWatch = null;
+  let stopCopyButtonBinding = null;
+  const copyButtons = new Set();
   const originalFetch = window.fetch?.bind(window);
   const conversationPayloads = new Map();
 
@@ -115,8 +117,8 @@
     };
   }
 
-  function onClick(event) {
-    const target = getAnswerCopyTarget(event.target);
+  function onCopyButtonClick(event) {
+    const target = getAnswerCopyTarget(event.currentTarget);
     if (!target) return;
     const copiedFromUrl = location.href;
     const transaction = wrapClipboardWrite(target.messageId, target.promptIndex, target.hasToc);
@@ -124,6 +126,36 @@
       transaction?.restore();
       if (!transaction?.used() && location.href === copiedFromUrl) void appendAfterNativeCopy(target.messageId, target.promptIndex, target.hasToc);
     }, 0);
+  }
+
+  function bindCopyButton(button) {
+    if (!button || copyButtons.has(button)) return;
+    copyButtons.add(button);
+    button.addEventListener('click', onCopyButtonClick, true);
+  }
+
+  function bindCopyButtons(root) {
+    if (root?.matches?.('button[data-testid="copy-turn-action-button"]')) bindCopyButton(root);
+    for (const button of root?.querySelectorAll?.('button[data-testid="copy-turn-action-button"]') || []) {
+      bindCopyButton(button);
+    }
+  }
+
+  function startCopyButtonBinding() {
+    bindCopyButtons(document);
+    if (typeof MutationObserver !== 'function' || !document.documentElement) return;
+    const observer = new MutationObserver(records => {
+      for (const record of records) {
+        for (const node of record.addedNodes) bindCopyButtons(node);
+      }
+    });
+    observer.observe(document.documentElement, { childList: true, subtree: true });
+    stopCopyButtonBinding = () => {
+      observer.disconnect();
+      for (const button of copyButtons) button.removeEventListener('click', onCopyButtonClick, true);
+      copyButtons.clear();
+      stopCopyButtonBinding = null;
+    };
   }
 
   function deepLinkTargetFromHash() {
@@ -136,6 +168,10 @@
     } catch (_) {
       return '';
     }
+  }
+
+  function hasYamlCopyDeepLink() {
+    return location.hash.startsWith(`#${DEEP_LINK_PREFIX}`);
   }
 
   function conversationIdFromLocation() {
@@ -344,36 +380,39 @@
     stopDeepLinkWatch = stop;
   }
 
-  document.addEventListener('click', onClick, true);
-  window.addEventListener('hashchange', navigateToDeepLinkedAnswer);
+  function stopDeepLinkMonitoring() {
+    stopDeepLinkWatch?.();
+    stopDeepLinkWatch = null;
+    stopTargetHighlightWatch?.();
+    stopTargetHighlightWatch = null;
+    clearTargetHighlight();
+  }
+
+  function onHashChange() {
+    // Normal ChatGPT hash navigation is unrelated to this extension. Do not
+    // start a locator or observer unless the URL was created by this extension.
+    if (hasYamlCopyDeepLink()) {
+      void navigateToDeepLinkedAnswer();
+    } else {
+      stopDeepLinkMonitoring();
+    }
+  }
+
+  startCopyButtonBinding();
+  window.addEventListener('hashchange', onHashChange);
   if (document.readyState === 'loading') {
-    document.addEventListener('DOMContentLoaded', navigateToDeepLinkedAnswer, { once: true });
-  } else {
-    navigateToDeepLinkedAnswer();
+    document.addEventListener('DOMContentLoaded', onHashChange, { once: true });
+  } else if (hasYamlCopyDeepLink()) {
+    void navigateToDeepLinkedAnswer();
   }
   window.__CHATGPT_YAML_COPY__ = {
     version: VERSION,
     cleanup() {
-      document.removeEventListener('click', onClick, true);
-      window.removeEventListener('hashchange', navigateToDeepLinkedAnswer);
-      stopDeepLinkWatch?.();
-      stopTargetHighlightWatch?.();
+      stopCopyButtonBinding?.();
+      window.removeEventListener('hashchange', onHashChange);
+      stopDeepLinkMonitoring();
       if (statusTimer) clearTimeout(statusTimer);
       document.getElementById(STATUS_ID)?.remove();
-      clearTargetHighlight();
-      if (window.fetch !== originalFetch && originalFetch) window.fetch = originalFetch;
     }
   };
-  if (originalFetch) {
-    window.fetch = function yamlCopyFetch(input, init) {
-      const request = originalFetch(input, init);
-      try {
-        const url = new URL(typeof input === 'string' ? input : input?.url, location.origin);
-        const conversationId = url.pathname.match(/^\/backend-api\/conversation\/([^/?#]+)/)?.[1];
-        if (conversationId) Promise.resolve(request).then(response => response.ok && response.clone().json())
-          .then(payload => cacheConversation(conversationId, payload)).catch(() => {});
-      } catch (_) {}
-      return request;
-    };
-  }
 })();

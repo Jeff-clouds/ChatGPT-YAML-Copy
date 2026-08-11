@@ -29,4 +29,4 @@ Load this directory unpacked from `chrome://extensions`; the extension has no bu
 
 ## Current state
 
-`v0.3.0` is the latest published release. The local `main` worktree may contain unreleased follow-up changes; verify status before releasing.
+`v0.4.0` is the latest published release. The local `main` worktree may contain unreleased follow-up changes; verify status before releasing.
