@@ -1,8 +1,9 @@
 (() => {
   'use strict';
 
-  const VERSION = '1.1.0';
+  const VERSION = '1.2.0';
   const STATUS_ID = 'chatgpt-yaml-copy-status';
+  const TARGET_MARKER = 'data-chatgpt-yaml-copy-target';
   const DEEP_LINK_PREFIX = 'chatgpt-yaml-copy=';
   const existing = window.__CHATGPT_YAML_COPY__;
   if (existing?.version === VERSION) return;
@@ -10,6 +11,7 @@
 
   let statusTimer = null;
   let stopDeepLinkWatch = null;
+  let stopTargetHighlightWatch = null;
   const originalFetch = window.fetch?.bind(window);
   const conversationPayloads = new Map();
 
@@ -17,20 +19,20 @@
     return JSON.stringify(String(value || ''));
   }
 
-  function answerUrl(messageId, promptIndex) {
+  function answerUrl(messageId, promptIndex, hasToc) {
     const url = new URL(location.href);
     const prompt = Number.isInteger(promptIndex) && promptIndex >= 0 ? `&prompt=${promptIndex}` : '';
-    url.hash = `${DEEP_LINK_PREFIX}${encodeURIComponent(messageId)}${prompt}`;
+    url.hash = `${DEEP_LINK_PREFIX}${encodeURIComponent(messageId)}${prompt}&toc=${hasToc ? 1 : 0}`;
     return url.href;
   }
 
-  function formatCopy(nativeMarkdown, messageId, promptIndex) {
+  function formatCopy(nativeMarkdown, messageId, promptIndex, hasToc) {
     return [
       '---',
       'source: "chatgpt"',
       `conversation_title: ${yamlString(document.title)}`,
-      `url: ${yamlString(answerUrl(messageId, promptIndex))}`,
-      `copied_at: ${yamlString(new Date().toISOString())}`,
+      `url: ${yamlString(answerUrl(messageId, promptIndex, hasToc))}`,
+      `created: ${yamlString(new Date().toISOString())}`,
       '---',
       '',
       nativeMarkdown
@@ -45,11 +47,12 @@
     const messageId = messages.at(-1)?.getAttribute('data-message-id') || '';
     // ChatGPT's own TOC is the authority for visible prompt groups. When the user
     // clicks this answer's copy action, its group is the active native Prompt item.
+    const tocButton = document.querySelector('button[data-toc-item-index]');
     const activePrompt = Number(document.querySelector('button[data-toc-active]')?.dataset?.tocItemIndex);
     const promptIndex = Number.isInteger(activePrompt) && activePrompt >= 0
       ? activePrompt
       : promptIndexForAnswer(conversationPayloads.get(conversationIdFromLocation()), messageId);
-    return messageId ? { messageId, promptIndex } : null;
+    return messageId ? { messageId, promptIndex, hasToc: Boolean(tocButton) } : null;
   }
 
   function showStatus(text) {
@@ -72,19 +75,19 @@
     showStatus('已复制，并添加 YAML 表头');
   }
 
-  async function appendAfterNativeCopy(messageId, promptIndex) {
+  async function appendAfterNativeCopy(messageId, promptIndex, hasToc) {
     if (!navigator.clipboard?.readText || !navigator.clipboard?.writeText) return;
     try {
       const nativeMarkdown = await navigator.clipboard.readText();
       if (!nativeMarkdown || nativeMarkdown.startsWith('---\nsource: "chatgpt"\n')) return;
-      await navigator.clipboard.writeText(formatCopy(nativeMarkdown, messageId, promptIndex));
+      await navigator.clipboard.writeText(formatCopy(nativeMarkdown, messageId, promptIndex, hasToc));
       showSuccess();
     } catch (error) {
       console.debug('ChatGPT YAML Copy: native copy was left unchanged', error);
     }
   }
 
-  function wrapClipboardWrite(messageId, promptIndex) {
+  function wrapClipboardWrite(messageId, promptIndex, hasToc) {
     const clipboard = navigator.clipboard;
     const original = clipboard?.writeText;
     if (typeof original !== 'function') return null;
@@ -93,7 +96,7 @@
     try {
       clipboard.writeText = function yamlCopyWrite(text) {
         used = true;
-        const result = original.call(clipboard, formatCopy(String(text || ''), messageId, promptIndex));
+        const result = original.call(clipboard, formatCopy(String(text || ''), messageId, promptIndex, hasToc));
         Promise.resolve(result).then(showSuccess).catch(error => {
           console.debug('ChatGPT YAML Copy: YAML write failed', error);
         });
@@ -116,10 +119,10 @@
     const target = getAnswerCopyTarget(event.target);
     if (!target) return;
     const copiedFromUrl = location.href;
-    const transaction = wrapClipboardWrite(target.messageId, target.promptIndex);
+    const transaction = wrapClipboardWrite(target.messageId, target.promptIndex, target.hasToc);
     setTimeout(() => {
       transaction?.restore();
-      if (!transaction?.used() && location.href === copiedFromUrl) void appendAfterNativeCopy(target.messageId, target.promptIndex);
+      if (!transaction?.used() && location.href === copiedFromUrl) void appendAfterNativeCopy(target.messageId, target.promptIndex, target.hasToc);
     }, 0);
   }
 
@@ -128,7 +131,8 @@
     try {
       const [encodedId, ...params] = location.hash.slice(DEEP_LINK_PREFIX.length + 1).split('&');
       const prompt = new URLSearchParams(params.join('&')).get('prompt');
-      return { messageId: decodeURIComponent(encodedId), promptIndex: prompt === null ? -1 : Number(prompt) };
+      const toc = new URLSearchParams(params.join('&')).get('toc');
+      return { messageId: decodeURIComponent(encodedId), promptIndex: prompt === null ? -1 : Number(prompt), hasToc: toc === null ? null : toc === '1' };
     } catch (_) {
       return '';
     }
@@ -186,7 +190,10 @@
         observer.disconnect();
         resolve(false);
       }, timeoutMs);
-      observer.observe(document.documentElement, { childList: true, subtree: true });
+      observer.observe(document.documentElement, {
+        childList: true, subtree: true, attributes: true,
+        attributeFilter: ['data-toc-item-index']
+      });
     });
   }
 
@@ -194,9 +201,79 @@
     return String(value).replace(/\\/g, '\\\\').replace(/"/g, '\\"');
   }
 
+  function clearTargetHighlight() {
+    for (const message of document.querySelectorAll?.(`[${TARGET_MARKER}]`) || []) {
+      message.removeAttribute(TARGET_MARKER);
+      message.style.outline = '';
+      message.style.outlineOffset = '';
+      message.style.boxShadow = '';
+    }
+  }
+
+  function highlightTarget(message) {
+    clearTargetHighlight();
+    message.setAttribute(TARGET_MARKER, 'true');
+    message.style.outline = '3px solid #10a37f';
+    message.style.outlineOffset = '6px';
+    message.style.boxShadow = '0 0 0 6px rgba(16, 163, 127, .16)';
+  }
+
+  function watchTargetHighlight(selector) {
+    stopTargetHighlightWatch?.();
+    stopTargetHighlightWatch = null;
+    if (typeof MutationObserver !== 'function' || !document.documentElement) return;
+    const restore = () => {
+      const message = document.querySelector(selector);
+      if (!message || message.hasAttribute(TARGET_MARKER)) return;
+      highlightTarget(message);
+    };
+    const observer = new MutationObserver(restore);
+    observer.observe(document.documentElement, {
+      childList: true, subtree: true, attributes: true,
+      attributeFilter: ['data-message-id']
+    });
+    stopTargetHighlightWatch = () => {
+      observer.disconnect();
+      if (stopTargetHighlightWatch) stopTargetHighlightWatch = null;
+    };
+  }
+
+  function scrollToTarget(message) {
+    const scroll = () => message.isConnected !== false && message.scrollIntoView({ behavior: 'auto', block: 'center' });
+    message.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    // ChatGPT may attach the message before its scroll root finishes its layout.
+    // Re-align after that layout settles; this is especially common on no-TOC chats.
+    if (typeof requestAnimationFrame === 'function') requestAnimationFrame(scroll);
+    setTimeout(scroll, 160);
+  }
+
+  function waitForMountedAnswer(locate, timeoutMs = 30000) {
+    if (locate()) return Promise.resolve(true);
+    if (typeof MutationObserver !== 'function' || !document.documentElement) return Promise.resolve(false);
+    return new Promise(resolve => {
+      const observer = new MutationObserver(() => {
+        if (!locate()) return;
+        observer.disconnect();
+        clearTimeout(timeout);
+        resolve(true);
+      });
+      const timeout = setTimeout(() => {
+        observer.disconnect();
+        resolve(false);
+      }, timeoutMs);
+      observer.observe(document.documentElement, {
+        childList: true, subtree: true, attributes: true,
+        attributeFilter: ['data-message-id']
+      });
+    });
+  }
+
   async function navigateToDeepLinkedAnswer() {
     stopDeepLinkWatch?.();
     stopDeepLinkWatch = null;
+    stopTargetHighlightWatch?.();
+    stopTargetHighlightWatch = null;
+    clearTargetHighlight();
     const targetInfo = deepLinkTargetFromHash();
     if (!targetInfo?.messageId) return;
     const { messageId } = targetInfo;
@@ -212,19 +289,23 @@
       const message = document.querySelector(selector);
       if (!message) return false;
       stop();
-      const previousOutline = message.style.outline;
-      const previousOffset = message.style.outlineOffset;
-      message.scrollIntoView({ behavior: 'smooth', block: 'center' });
-      message.style.outline = '2px solid #10a37f';
-      message.style.outlineOffset = '4px';
-      setTimeout(() => {
-        message.style.outline = previousOutline;
-        message.style.outlineOffset = previousOffset;
-      }, 2400);
+      scrollToTarget(message);
+      highlightTarget(message);
+      watchTargetHighlight(selector);
       showStatus('已定位到该回答');
       return true;
     };
     if (locate()) return;
+    if (targetInfo.hasToc === false) {
+      if (await waitForMountedAnswer(locate)) return;
+      showStatus('该短对话没有 TOC，目标回答 30 秒内未挂载');
+      return;
+    }
+    // Short conversations do not render ChatGPT's Prompt TOC. Their complete
+    // conversation is mounted directly, so wait for the exact answer instead.
+    if (targetInfo.hasToc === null && !document.querySelector('button[data-toc-item-index]')) {
+      if (await waitForMountedAnswer(locate)) return;
+    }
     const conversationId = conversationIdFromLocation();
     let payload = conversationPayloads.get(conversationId);
     if (!payload && originalFetch && conversationId) {
@@ -242,17 +323,20 @@
     if (promptIndex >= 0) {
       if (await jumpWithNativePromptNavigation(promptIndex)) {
         if (locate()) return;
-      } else { showStatus('未找到 ChatGPT 原生问题导航锚点'); return; }
+      } else { showStatus('链接标记为含 TOC，但原生 Prompt 导航 30 秒内未出现'); return; }
     } else {
-      showStatus('链接缺少用户问题导航锚点');
+      showStatus('旧链接缺少用户问题导航锚点，请重新复制回答');
       return;
     }
     if (typeof MutationObserver !== 'function' || !document.documentElement) {
-      showStatus('目标回答尚未加载，请先正常滚动到该位置');
+      showStatus('原生 Prompt 已跳转，但目标回答 30 秒内未挂载');
       return;
     }
     observer = new MutationObserver(locate);
-    observer.observe(document.documentElement, { childList: true, subtree: true });
+    observer.observe(document.documentElement, {
+      childList: true, subtree: true, attributes: true,
+      attributeFilter: ['data-message-id']
+    });
     timeout = setTimeout(() => {
       stop();
       showStatus('目标回答尚未加载，请先正常滚动到该位置');
@@ -273,8 +357,10 @@
       document.removeEventListener('click', onClick, true);
       window.removeEventListener('hashchange', navigateToDeepLinkedAnswer);
       stopDeepLinkWatch?.();
+      stopTargetHighlightWatch?.();
       if (statusTimer) clearTimeout(statusTimer);
       document.getElementById(STATUS_ID)?.remove();
+      clearTargetHighlight();
       if (window.fetch !== originalFetch && originalFetch) window.fetch = originalFetch;
     }
   };

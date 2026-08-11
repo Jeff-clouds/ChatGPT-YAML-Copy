@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "ChatGPT YAML Copy",
-  "version": "0.2.0",
-  "description": "在 ChatGPT 整条回答的原生复制结果前添加 YAML 表头。",
+  "version": "0.3.0",
+  "description": "为 ChatGPT 原生回答复制添加 YAML 表头与私有定位链接。",
   "permissions": ["clipboardRead", "clipboardWrite"],
   "host_permissions": ["https://chatgpt.com/*", "https://*.chatgpt.com/*"],
   "content_scripts": [

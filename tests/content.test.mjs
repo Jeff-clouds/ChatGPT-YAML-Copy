@@ -20,7 +20,7 @@ const context = {
     addEventListener(type, listener) { listeners.set(type, listener); },
     removeEventListener() {}, getElementById() { return null; },
     createElement() { return { style: {}, setAttribute() {}, remove() {} }; },
-    querySelector(selector) { return selector === 'button[data-toc-active]' ? { dataset: { tocItemIndex: '1' } } : null; }
+    querySelector(selector) { return /^button\[data-toc-(active|item-index)\]$/.test(selector) ? { dataset: { tocItemIndex: '1' } } : null; }
   },
   navigator: {
     clipboard: {
@@ -38,12 +38,14 @@ await context.navigator.clipboard.writeText('# Native Markdown\n\nPreserved.');
 await new Promise(resolve => setTimeout(resolve, 0));
 
 assert.equal(writes.length, 1);
-assert.match(writes[0], /^---\nsource: "chatgpt"\nconversation_title: "Example conversation"\nurl: "https:\/\/chatgpt\.com\/c\/example#chatgpt-yaml-copy=assistant-message&prompt=1"\ncopied_at: "2026-08-11T00:00:00\.000Z"\n---\n\n# Native Markdown\n\nPreserved\.$/);
+assert.match(writes[0], /^---\nsource: "chatgpt"\nconversation_title: "Example conversation"\nurl: "https:\/\/chatgpt\.com\/c\/example#chatgpt-yaml-copy=assistant-message&prompt=1&toc=1"\ncreated: "2026-08-11T00:00:00\.000Z"\n---\n\n# Native Markdown\n\nPreserved\.$/);
 context.window.__CHATGPT_YAML_COPY__.cleanup();
 
 let scrolled = false;
 const deepMessage = {
   style: {},
+  setAttribute() {},
+  removeAttribute() {},
   scrollIntoView(options) { scrolled = options.behavior === 'smooth' && options.block === 'center'; }
 };
 const deepContext = {
@@ -56,7 +58,8 @@ const deepContext = {
     title: 'Example conversation', readyState: 'complete', documentElement: {}, body: { appendChild() {} },
     addEventListener() {}, removeEventListener() {}, getElementById() { return null; },
     createElement() { return { style: {}, setAttribute() {}, remove() {} }; },
-    querySelector(selector) { return selector === '[data-message-id="assistant-message"]' ? deepMessage : null; }
+    querySelector(selector) { return selector === '[data-message-id="assistant-message"]' ? deepMessage : null; },
+    querySelectorAll() { return []; }
   },
   navigator: { clipboard: {} },
   Date, URL, URLSearchParams, encodeURIComponent, decodeURIComponent, Promise, setTimeout, clearTimeout, console
